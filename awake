@@ -4,6 +4,7 @@
 #   awake on      disable sleep + start the clamshell watcher
 #   awake off     stop the watcher + restore sleep
 #   awake status  show current state (default)
+#   awake config  get/set/unset settings (battery.threshold)
 #
 # Lid open   -> display never idles (a held `caffeinate -d` assertion)
 # Lid closed -> display sleeps, keyboard backlight off, machine stays up
@@ -14,12 +15,50 @@
 #
 # Only `disablesleep` is mutated globally; it is restored on `off`.
 #
+# battery.threshold: a root guard (started with `on`, exits with the watcher)
+#   restores sleep once the battery drains to that percentage. It runs as root
+#   because `disablesleep` can't be reset without it, long after sudo expires.
+#
 # Keyboard backlight goes through CoreBrightness (no public CLI exists), so a
 # ~20-line helper is compiled on first use. Without clang the watcher still
 # runs, just without backlight control.
 
 PIDFILE="${TMPDIR:-/tmp}/awake.pid"
 KBD_BIN="${TMPDIR:-/tmp}/awake-kbd"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/awake/config"
+
+# Saved value, else the default.
+config_get() {
+  local value
+  [[ -f $CONFIG ]] && value=$(awk -v k="$1=" 'index($0, k) == 1 { print substr($0, length(k) + 1) }' "$CONFIG")
+  [[ -n $value ]] || case $1 in
+    battery.threshold) value=10 ;;
+  esac
+  print -r -- "$value"
+}
+
+# config_set <key> [value] -> without a value, the key is removed
+config_set() {
+  local rest
+  mkdir -p "${CONFIG:h}" || return 1
+  [[ -f $CONFIG ]] && rest=$(awk -v k="$1=" 'index($0, k) != 1' "$CONFIG")
+  {
+    [[ -n $rest ]] && print -r -- "$rest"
+    if [[ -n $2 ]]; then print -r -- "$1=$2"; fi
+  } >"$CONFIG"
+}
+
+# Charge percentage; empty on Macs without a battery.
+battery() { pmset -g batt | grep -Eo '[0-9]+%' | head -1 | tr -d % }
+
+below_threshold() {
+  local threshold pct
+  threshold=$(config_get battery.threshold)
+  (( threshold > 0 )) || return 1
+  pmset -g batt | grep -q "'Battery Power'" || return 1
+  pct=$(battery)
+  [[ -n $pct ]] && (( pct <= threshold ))
+}
 
 lid() {
   local state
@@ -146,16 +185,37 @@ watch() {
   done
 }
 
+# Root loop started by `on`. Exits with the watcher; once the battery drains to
+# battery.threshold, stops the watcher and gives sleep back to macOS.
+guard() {
+  local watcher=$1
+  while kill -0 "$watcher" 2>/dev/null; do
+    if below_threshold; then
+      kill "$watcher"
+      pmset -a disablesleep 0
+      [[ $(lid) == closed ]] && pmset sleepnow
+      return
+    fi
+    sleep 10
+  done
+}
+
 case "${1:-status}" in
   on)
     if watcher_pid >/dev/null; then
       echo "already on"
       exit 0
     fi
+    if below_threshold; then
+      echo "battery at $(battery)%, at or below battery.threshold $(config_get battery.threshold)%" >&2
+      exit 1
+    fi
     kbd_build || echo "note: clang unavailable, keyboard backlight left alone" >&2
     sudo pmset -a disablesleep 1 || exit 1
     nohup "$0" __watch >/dev/null 2>&1 &
     echo $! >"$PIDFILE"
+    sudo -b nohup "$0" __guard "$(<"$PIDFILE")" "$CONFIG" >/dev/null 2>&1 \
+      || echo "note: battery guard not started, battery.threshold won't apply" >&2
     echo "on (pid $(<"$PIDFILE"))"
     ;;
 
@@ -178,12 +238,51 @@ case "${1:-status}" in
       && echo "sleep    disabled" \
       || echo "sleep    enabled"
     echo "kbd      ${$(kbd):-n/a}"
+    pct=$(battery)
+    threshold=$(config_get battery.threshold)
+    (( threshold > 0 )) && threshold=" (stops at $threshold%)" || threshold=""
+    [[ -n $pct ]] && echo "battery  $pct%$threshold"
+    ;;
+
+  config)
+    usage="usage: awake config [get <key> | set <key> <value> | unset <key>]"
+    if [[ -n $3 && $3 != battery.threshold ]]; then
+      echo "unknown key: $3 (known: battery.threshold)" >&2
+      exit 1
+    fi
+    case "$2" in
+      "")
+        [[ ! -f $CONFIG ]] || cat "$CONFIG"
+        ;;
+      get)
+        [[ -n $3 ]] || { echo "$usage" >&2; exit 1 }
+        config_get "$3"
+        ;;
+      set)
+        [[ -n $3 && -n $4 ]] || { echo "$usage" >&2; exit 1 }
+        [[ $4 == <0-100> ]] || { echo "battery.threshold must be a percentage from 0 to 100 (0 disables)" >&2; exit 1 }
+        config_set "$3" "$4"
+        ;;
+      unset)
+        [[ -n $3 ]] || { echo "$usage" >&2; exit 1 }
+        config_set "$3"
+        ;;
+      *)
+        echo "$usage" >&2
+        exit 1
+        ;;
+    esac
     ;;
 
   __watch) watch ;;
 
+  __guard)
+    CONFIG=$3
+    guard "$2"
+    ;;
+
   *)
-    echo "usage: awake [on|off|status]" >&2
+    echo "usage: awake [on|off|status|config]" >&2
     exit 1
     ;;
 esac
