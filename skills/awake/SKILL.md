@@ -1,7 +1,7 @@
 ---
 name: awake
 description: Keep a MacBook running with the lid closed using the awake CLI. Use when a long task (build, download, training, agent run, server) must keep running after the user closes the lid or walks away, or when the user asks to keep the Mac awake, prevent sleep, or check or restore sleep settings.
-version: 0.1.0
+version: 0.2.0
 allowed-tools: Bash(awake:*)
 metadata:
   openclaw:
