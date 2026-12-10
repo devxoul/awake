@@ -31,6 +31,7 @@ sudo chmod +x /usr/local/bin/awake
 awake on       # disable sleep and start the lid watcher (asks for sudo)
 awake off      # stop the watcher and restore sleep (asks for sudo)
 awake status   # show the current state (default)
+awake config   # list settings
 ```
 
 ```console
@@ -39,13 +40,28 @@ watcher  on (pid 12345)
 lid      open
 sleep    disabled
 kbd      0.412000
+battery  80% (stops at 20%)
 ```
+
+### Battery threshold
+
+Stop `awake` and give sleep back to macOS once the battery drains to a percentage:
+
+```bash
+awake config set battery.threshold 20
+awake config get battery.threshold
+awake config set battery.threshold 0   # never stop on battery
+awake config unset battery.threshold   # back to the default, 10
+```
+
+The default is 10%, when macOS shows its own low battery warning. The threshold only applies on battery power. When it is reached, the watcher stops, `disablesleep` is restored, and a closed Mac goes to sleep. Settings live in `~/.config/awake/config` (or `$XDG_CONFIG_HOME/awake/config`) and take effect without restarting `awake`.
 
 ## How it works
 
 - `sudo pmset -a disablesleep 1` keeps the machine running when the lid closes. This is the only global setting `awake` changes, and `awake off` restores it.
 - A background watcher polls the lid state (`ioreg`) every 2 seconds. While the lid is open, it holds a `caffeinate -d` assertion. When the lid closes, it releases the assertion and runs `pmset displaysleepnow`.
 - The keyboard backlight is controlled through CoreBrightness, a private macOS framework with no public CLI. On first use, `awake` compiles a ~20-line Objective-C helper with `clang` into `$TMPDIR`. Without `clang` (install it with `xcode-select --install`), everything else still works and the backlight is left alone.
+- `awake on` also starts a small root guard (`sudo -b`) that checks the battery every 10 seconds. It needs root to reset `disablesleep` after your sudo session has expired, and it exits with the watcher.
 - Connectivity is checked against `http://captive.apple.com/hotspot-detect.html`.
 
 ## Caveats
